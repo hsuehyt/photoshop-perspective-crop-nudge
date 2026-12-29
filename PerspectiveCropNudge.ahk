@@ -2,17 +2,18 @@
 ; (Photoshop on Windows, AutoHotkey v2)
 ;
 ; 1. Draw the perspective crop grid as usual.
-; 2. Press F10 (or Ctrl+Alt+X) once to switch from "arrows move all four corners"
-;    to "arrows move the selected corner".
-; 3. Click a corner handle to select it (dragging it also selects it).
-; 4. Arrow keys       = move only that corner 1 screen pixel
-;                        (zoomed in past 100%: 1 image pixel)
-;    Shift + any arrow = switch between 1-pixel and 10-pixel moves
-;                        (this press only switches, it does not move the corner)
-; 5. Click another corner to select that one instead.
-; 6. F10, Enter (apply) or Esc (cancel) returns to normal.
+; 2. Press F10 (or Ctrl+Alt+X). The top-left corner is selected for you,
+;    and an orange frame shows which corner is selected.
+; 3. Arrow keys         = move only that corner 1 screen pixel
+;                         (zoomed in past 100%: 1 image pixel)
+;    Shift + any arrow  = switch between 1-pixel and 10-pixel moves
+;                         (this press only switches, it does not move the corner)
+; 4. Tab                = next corner (clockwise)
+;    Shift + Tab        = previous corner
+;    You can also click a corner to select it.
+; 5. F10, Enter (apply) or Esc (cancel) returns to normal.
 ;
-; After zooming or scrolling the image, click the corner again.
+; Only corners that are visible on screen can be selected.
 
 #Requires AutoHotkey v2.0
 #SingleInstance Force
@@ -24,6 +25,7 @@ global DragDelay := 15   ; ms between mouse steps; raise to 30-40 if moves are m
 global SettleDelay := 50 ; ms to wait at the final position before letting go
 global HoldTime := 1000  ; ms to keep holding the corner after the last arrow press
 global FollowZoom := true ; zoomed in past 100%, move by image pixels, not screen pixels
+global RingColor := "FF8800" ; color of the frame around the selected corner
 ; The on/off keys are the "F10::" and "^!x::" (Ctrl+Alt+X) lines below.
 ; ------------------
 
@@ -35,6 +37,10 @@ global WorkedOnce := false
 global Step := SmallStep
 global Holding := false
 global SelectedZoom := 0
+global HandleSize := 0     ; width of a corner square; 0 = corners not found yet
+global CornerIndex := 1    ; position of the selected corner, clockwise
+global CornerCount := 0    ; how many corners were visible
+global Ring := 0
 
 SendMode "Event"
 SetMouseDelay -1
@@ -70,6 +76,8 @@ $Esc::LetGoThen("{Esc}")
 ~Enter::SetMode(false)
 ~NumpadEnter::SetMode(false)
 ~Esc::SetMode(false)
+Tab::NextCorner(1)
++Tab::NextCorner(-1)
 
 #HotIf CornerMode && HasCorner && WinActive("ahk_exe Photoshop.exe")
 Up::Nudge(0, -Step)
@@ -93,7 +101,15 @@ ToggleStep(key) {
 
 ShowStep() {
     unit := (FollowZoom && SelectedZoom > 1) ? " image px" : " screen px"
-    ShowStatus("Corner selected - arrows move it " Step unit " (Shift+arrow = switch, F10 = off)")
+    ShowStatus(CornerName() " selected - arrows move it " Step unit " (Tab = next, Shift+arrow = 1/10, F10 = off)")
+}
+
+CornerName() {
+    if CornerCount = 4
+        return ["Top-left", "Top-right", "Bottom-right", "Bottom-left"][CornerIndex] " corner"
+    if CornerCount > 0
+        return "Corner " CornerIndex " of " CornerCount " visible"
+    return "Corner"
 }
 
 ; Read the zoom from Photoshop's title bar, such as "photo.jpg @ 200% (RGB/8*)".
@@ -123,16 +139,22 @@ TestMessage() {
 }
 
 SetMode(on) {
+    Critical
     LetGo()
     global WorkedOnce := true
     global CornerMode := on
     global HasCorner := false
     global Step := SmallStep
     if on {
-        ShowStatus("Click a corner to select it (F10 = off)")
         SetTimer CheckActive, 300
+        corners := FindCorners()
+        if corners.Length
+            PickCorner(corners, 1)
+        else
+            ShowStatus("No corners found - draw the crop, then press Tab or click a corner (F10 = off)")
     } else {
         SetTimer CheckActive, 0
+        HideRing()
         ToolTip
     }
 }
@@ -145,13 +167,207 @@ ShowStatus(text) {
 
 ; Switch off automatically when you leave Photoshop.
 CheckActive() {
-    if !WinActive("ahk_exe Photoshop.exe")
+    Critical
+    if !WinActive("ahk_exe Photoshop.exe") {
         SetMode(false)
+        return
+    }
+    ; Scrolled or zoomed: do not leave the frame in the wrong place.
+    if HasCorner && !Holding && CornerCount && !GetKeyState("LButton", "P") {
+        UsePhysicalPixels()
+        if FindNear(CornerX, CornerY, &x, &y)
+            ShowRing()
+        else
+            HideRing()
+    }
 }
 
-; Remember where you clicked: that is the selected corner.
+; ---- Finding the corners ----
+; Photoshop draws each corner as a white square with a blue edge.
+; Make the same picture in memory, then search the screen for it.
+HandlePicture(size) {
+    static made := Map()
+    if made.Has(size)
+        return made[size]
+    screen := DllCall("GetDC", "Ptr", 0, "Ptr")
+    dc := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
+    bmp := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", size, "Int", size, "Ptr")
+    old := DllCall("SelectObject", "Ptr", dc, "Ptr", bmp, "Ptr")
+    edge := size >= 19 ? 2 : 1
+    for part in [[0, 0xF08E55], [edge, 0xF4F4F4]] {   ; colors are BGR
+        rect := Buffer(16)
+        NumPut("Int", part[1], "Int", part[1], "Int", size - part[1], "Int", size - part[1], rect)
+        brush := DllCall("CreateSolidBrush", "UInt", part[2], "Ptr")
+        DllCall("FillRect", "Ptr", dc, "Ptr", rect, "Ptr", brush)
+        DllCall("DeleteObject", "Ptr", brush)
+    }
+    DllCall("SelectObject", "Ptr", dc, "Ptr", old)
+    DllCall("DeleteDC", "Ptr", dc)
+    DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    return made[size] := bmp
+}
+
+; Is there a corner square inside this area? Gives its center.
+FindSquare(size, x1, y1, x2, y2, &cx, &cy) {
+    CoordMode "Pixel", "Screen"
+    if x2 - x1 + 1 < size || y2 - y1 + 1 < size
+        return false
+    try {
+        if ImageSearch(&fx, &fy, x1, y1, x2, y2, "*12 HBITMAP:*" HandlePicture(size)) {
+            cx := fx + size // 2
+            cy := fy + size // 2
+            return true
+        }
+    }
+    return false
+}
+
+; All visible corners, clockwise from the top left.
+FindCorners() {
+    global HandleSize
+    UsePhysicalPixels()
+    WinGetPos &wx, &wy, &ww, &wh, "A"
+    sizes := [11, 9, 13, 15, 17, 19, 21, 22, 23]   ; depends on display scaling
+    if HandleSize
+        sizes.InsertAt(1, HandleSize)
+    for size in sizes {
+        found := []
+        top := wy
+        while found.Length < 4 && FindSquare(size, wx, top, wx + ww - 1, wy + wh - 1, &cx, &cy) {
+            found.Push([cx, cy])
+            ; Others at exactly the same height, further right.
+            row := cy - size // 2
+            while found.Length < 4 && FindSquare(size, cx + 1, row, wx + ww - 1, row + size - 1, &cx, &cy)
+                found.Push([cx, cy])
+            top := row + 1
+        }
+        if found.Length {
+            HandleSize := size
+            return SortClockwise(found)
+        }
+    }
+    return []
+}
+
+SortClockwise(points) {
+    mx := 0, my := 0
+    for p in points
+        mx += p[1] / points.Length, my += p[2] / points.Length
+    for p in points
+        p.Push(DllCall("msvcrt\atan2", "Double", p[2] - my, "Double", p[1] - mx, "CDecl Double"))
+    sorted := []
+    for p in points {
+        at := 1
+        while at <= sorted.Length && sorted[at][3] <= p[3]
+            at++
+        sorted.InsertAt(at, p)
+    }
+    return sorted
+}
+
+; Look for a corner close to a known position.
+FindNear(x, y, &cx, &cy) {
+    if !HandleSize
+        return false
+    reach := HandleSize // 2 + 8
+    x := Round(x), y := Round(y)
+    return FindSquare(HandleSize, x - reach, y - reach, x + reach, y + reach, &cx, &cy)
+}
+
+PickCorner(corners, index) {
+    global CornerX, CornerY, CornerIndex, CornerCount, HasCorner, SelectedZoom
+    CornerIndex := index
+    CornerCount := corners.Length
+    CornerX := corners[index][1]
+    CornerY := corners[index][2]
+    HasCorner := true
+    SelectedZoom := GetZoom()
+    ShowRing()
+    ShowStep()
+}
+
+; Tab: go to the next corner. Shift+Tab: the previous one.
+NextCorner(direction) {
+    Critical
+    LetGo()
+    corners := FindCorners()
+    if !corners.Length {
+        LoseCorner("No corners visible - draw the crop or scroll to a corner (F10 = off)")
+        return
+    }
+    current := 0
+    if HasCorner {
+        for i, p in corners
+            if Abs(p[1] - CornerX) <= 8 && Abs(p[2] - CornerY) <= 8
+                current := i
+        if !current && corners.Length = CornerCount
+            current := CornerIndex       ; same corners after a scroll or zoom
+    }
+    if !current
+        next := direction > 0 ? 1 : corners.Length
+    else
+        next := Mod(current - 1 + direction + corners.Length, corners.Length) + 1
+    PickCorner(corners, next)
+}
+
+LoseCorner(text) {
+    global HasCorner := false
+    global CornerCount := 0
+    HideRing()
+    ShowStatus(text)
+}
+
+; Before grabbing: make sure that the corner is really there.
+; Returns true when it is safe to move it.
+CheckCorner() {
+    global CornerX, CornerY, SelectedZoom
+    if FindNear(CornerX, CornerY, &x, &y) {
+        if Abs(x - CornerX) > 1 || Abs(y - CornerY) > 1 {
+            CornerX := x
+            CornerY := y
+        }
+        SelectedZoom := GetZoom()
+        return true
+    }
+    ; Scrolled or zoomed. With all four visible, it is clear which one it was.
+    corners := FindCorners()
+    if corners.Length = 4 && CornerCount = 4 {
+        PickCorner(corners, CornerIndex)
+        return true
+    }
+    if corners.Length {
+        PickCorner(corners, 1)
+        ShowStatus("The view changed - " CornerName() " is selected. Press an arrow to move it, or Tab for the next")
+    } else
+        LoseCorner("No corners visible - scroll to a corner and press Tab (F10 = off)")
+    return false
+}
+
+; ---- Frame around the selected corner ----
+ShowRing() {
+    global Ring
+    UsePhysicalPixels()
+    inner := HandleSize ? HandleSize + 10 : 21
+    outer := inner + 6
+    if !Ring {
+        ; Clicks go through it, and it never takes the focus.
+        Ring := Gui("-Caption +AlwaysOnTop +ToolWindow -DPIScale +E0x20 +E0x80000 +E0x8000000")
+        Ring.BackColor := RingColor
+        WinSetTransparent 255, Ring
+    }
+    a := 3, b := outer - 3
+    Ring.Show("NA x" Round(CornerX) - outer // 2 " y" Round(CornerY) - outer // 2 " w" outer " h" outer)
+    WinSetRegion "0-0 " outer "-0 " outer "-" outer " 0-" outer " 0-0 " a "-" a " " b "-" a " " b "-" b " " a "-" b " " a "-" a, Ring
+}
+
+HideRing() {
+    if Ring   ; moved away, because hiding a window can disturb the keyboard focus
+        Ring.Show("NA x-32000 y-32000")
+}
+
+; A click selects the corner under the mouse.
 SelectCorner() {
-    global CornerX, CornerY, HasCorner, SelectedZoom
+    global CornerX, CornerY, HasCorner, SelectedZoom, CornerCount, CornerIndex
     UsePhysicalPixels()
     pt := Buffer(8, 0)
     DllCall("GetCursorPos", "Ptr", pt)
@@ -164,10 +380,32 @@ SelectCorner() {
         SetMode(false)
         return
     }
+    Sleep 60   ; let Photoshop redraw
+    Critical
+    corners := FindCorners()
+    if corners.Length {
+        for i, p in corners {
+            if Abs(p[1] - x) <= HandleSize + 4 && Abs(p[2] - y) <= HandleSize + 4 {
+                PickCorner(corners, i)
+                return
+            }
+        }
+        ; Clicked somewhere else: keep the same corner selected.
+        PickCorner(corners, (HasCorner && corners.Length = CornerCount) ? CornerIndex : 1)
+        return
+    }
+    if HandleSize {
+        LoseCorner("No corners visible - draw the crop, then press Tab (F10 = off)")
+        return
+    }
+    ; The squares were never recognized on this screen: trust the click.
     CornerX := x
     CornerY := y
+    CornerIndex := 1
+    CornerCount := 0
     HasCorner := true
     SelectedZoom := GetZoom()
+    ShowRing()
     ShowStep()
 }
 
@@ -180,14 +418,20 @@ Nudge(dx, dy) {
         return
     UsePhysicalPixels()
 
-    ; After zooming, the corner is somewhere else on screen.
-    zoom := GetZoom()
-    if zoom && SelectedZoom && zoom != SelectedZoom {
-        LetGo()
-        HasCorner := false
-        ShowStatus("Zoom changed - click the corner again (F10 = off)")
-        return
+    if !Holding {
+        if CornerCount {
+            if !CheckCorner()
+                return
+        } else {
+            ; Selected by click only: after zooming, it is somewhere else.
+            zoom := GetZoom()
+            if zoom && SelectedZoom && zoom != SelectedZoom {
+                LoseCorner("Zoom changed - click the corner again (F10 = off)")
+                return
+            }
+        }
     }
+    zoom := GetZoom()
     if FollowZoom && zoom > 1 {
         dx *= zoom
         dy *= zoom
@@ -217,6 +461,7 @@ Nudge(dx, dy) {
     MoveTo(targetX, targetY)
     CornerX := targetX
     CornerY := targetY
+    ShowRing()
     Sleep DragDelay
     SetTimer LetGoWhenIdle, -HoldTime
 }
