@@ -47,6 +47,22 @@ At 100% zoom or below, a step is 1 screen pixel. Zoomed in past 100%, it is 1 im
 
 Only corners that are visible on screen can be selected. While corner mode is on, Tab does not hide Photoshop's panels.
 
+## Fill in the crop size automatically
+
+F10 can also type W, H and Resolution into the options bar for you. This is off by default, because it replaces the values that are there. To turn it on, open `PerspectiveCropNudge.ahk` in a text editor and change these lines:
+
+```
+global AutoFill := true
+global CropWidth := "1200 px"
+global CropHeight := "1200 px"
+global CropResolution := "72"
+```
+
+- Leave a value empty (`""`) to skip that field.
+- The script doesn't change the resolution unit, so check that it is the one you want, such as **Pixels/in**.
+- If the crop area doesn't have the same proportions as W and H, the result is stretched.
+- Don't type while the values are being filled in. It takes about a second.
+
 ## Start it with Photoshop
 
 1. Keep `StartCornerNudge.jsx` and `PerspectiveCropNudge.ahk` in the same folder.
@@ -70,6 +86,8 @@ Open `PerspectiveCropNudge.ahk` in a text editor and change the values near the 
 | `SettleDelay` | `50` | Milliseconds to wait before letting go of the corner. Try 100 if a corner jumps |
 | `HoldTime` | `1000` | Milliseconds to keep holding the corner after the last arrow press |
 | `RingColor` | `"FF8800"` | Color of the frame around the selected corner |
+| `AutoFill` | `false` | Fill in W, H and Resolution on F10 |
+| `CropWidth`, `CropHeight`, `CropResolution` | `"1200 px"`, `"1200 px"`, `"72"` | The values to fill in |
 | `FollowZoom` | `true` | Past 100% zoom, move by image pixels. `false` always uses screen pixels |
 
 ## How it works
@@ -86,6 +104,7 @@ This explains a few things you may notice:
 
 - **Nothing happens on F10.** Check for the green **H** icon in the system tray. Try **Fn + F10** or **Ctrl + Alt + X**. If Photoshop runs as administrator, the script must too.
 - **It says "No corners found".** Make sure that the crop is drawn and at least one corner is visible, then press **Tab**. If it still finds none, your display scaling may draw the corners differently. Click a corner to select it instead.
+- **It says "W/H/Resolution not found".** The script recognizes the options bar by how it looks. It was made with Photoshop's dark gray theme, and a different theme or display scaling may not match. Fill in the values yourself and set `AutoFill` to `false`.
 - **Tab skips a corner.** That corner is probably out of view. Scroll until you see it, then press **Tab**.
 - **The corner jumps several pixels.** Turn off **View > Snap**, then try a higher `SettleDelay`.
 - **Antivirus quarantines the script.** Norton has flagged it as `IDP.Generic`, probably because it listens for keys and controls the mouse. The script is plain text, so you can read it before deciding. If you allow it, make an exception for this one file, not for AutoHotkey or a whole folder.

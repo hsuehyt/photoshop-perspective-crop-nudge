@@ -2,7 +2,8 @@
 ; (Photoshop on Windows, AutoHotkey v2)
 ;
 ; 1. Draw the perspective crop grid as usual.
-; 2. Press F10 (or Ctrl+Alt+X). The top-left corner is selected for you,
+; 2. Press F10 (or Ctrl+Alt+X). W, H and Resolution are filled in (see Settings),
+;    and the top-left corner is selected for you,
 ;    and an orange frame shows which corner is selected.
 ; 3. Arrow keys         = move only that corner 1 screen pixel
 ;                         (zoomed in past 100%: 1 image pixel)
@@ -26,6 +27,14 @@ global SettleDelay := 50 ; ms to wait at the final position before letting go
 global HoldTime := 1000  ; ms to keep holding the corner after the last arrow press
 global FollowZoom := true ; zoomed in past 100%, move by image pixels, not screen pixels
 global RingColor := "FF8800" ; color of the frame around the selected corner
+
+; Typed into the options bar when F10 turns corner mode on.
+; Leave a value empty ("") to skip that field.
+global AutoFill := false  ; true = fill in the three values below
+global CropWidth := "1200 px"
+global CropHeight := "1200 px"
+global CropResolution := "72"   ; in the unit shown next to the field
+
 ; The on/off keys are the "F10::" and "^!x::" (Ctrl+Alt+X) lines below.
 ; ------------------
 
@@ -116,7 +125,7 @@ CornerName() {
 ; Returns 2 for 200%, or 0 if the title does not show it.
 GetZoom() {
     try {
-        if RegExMatch(WinGetTitle("A"), ".*@\s*(\d+(?:[.,]\d+)?)\s*%", &m)
+        if RegExMatch(WinGetTitle("A") " " WinGetTitle(PhotoshopWindow()), ".*@\s*(\d+(?:[.,]\d+)?)\s*%", &m)
             return Number(StrReplace(m[1], ",", ".")) / 100
     }
     return 0
@@ -147,10 +156,21 @@ SetMode(on) {
     global Step := SmallStep
     if on {
         SetTimer CheckActive, 300
+        filled := FillCropSize()
         corners := FindCorners()
-        if corners.Length
+        loop filled ? 8 : 0 {      ; a large image can take a moment to redraw
+            if corners.Length = 4
+                break
+            Sleep 100
+            corners := FindCorners()
+        }
+        if corners.Length {
             PickCorner(corners, 1)
-        else
+            if filled
+                ClickCorner()   ; take the keyboard focus out of the options bar
+            else if AutoFill
+                ShowStatus(CornerName() " selected - W/H/Resolution not found, so not filled in (F10 = off)")
+        } else
             ShowStatus("No corners found - draw the crop, then press Tab or click a corner (F10 = off)")
     } else {
         SetTimer CheckActive, 0
@@ -159,9 +179,31 @@ SetMode(on) {
     }
 }
 
+; The big Photoshop window. While a field in the options bar has the focus,
+; the active window can be just the options bar, so look for the big one.
+PhotoshopWindow() {
+    active := WinExist("A")
+    try {
+        WinGetPos , , &w, &h, active
+        if w >= 400 && h >= 300
+            return active
+    }
+    best := active, bestArea := 0
+    for hwnd in WinGetList("ahk_exe Photoshop.exe") {
+        try {
+            if WinGetMinMax(hwnd) = -1
+                continue
+            WinGetPos , , &w, &h, hwnd
+            if w * h > bestArea
+                best := hwnd, bestArea := w * h
+        }
+    }
+    return best
+}
+
 ShowStatus(text) {
     UsePhysicalPixels()
-    WinGetPos &wx, &wy, &ww, , "A"
+    WinGetPos &wx, &wy, &ww, , PhotoshopWindow()
     ToolTip text, wx + ww // 2 - 150, wy + 8
 }
 
@@ -180,6 +222,97 @@ CheckActive() {
         else
             HideRing()
     }
+}
+
+; ---- Filling in W, H and Resolution ----
+; Finds the "swap" icon and the letter H between the W and H fields.
+; Only the Perspective Crop Tool has them side by side.
+OptionsBarPicture() {
+    static bmp := 0
+    if bmp
+        return bmp
+    ; Gray levels, one digit per pixel, one line per row.
+    rows := StrSplit("
+    (LTrim
+        55555555555555555555555555555555555555555555555555555
+        55555555555555555655555555555555555555555555555555555
+        55555555555555556e85555555555555555555555555555555555
+        55555555555555556ee8555555555555555555555555555555555
+        5555555555699999aeee855555555555555555555555555555555
+        55555555558eeeeeeeeed55555555555555555555ca5555ab5555
+        55555555555777778eee755555555555555555555ca5555ab5555
+        55555555875555556ee7555555555555555555555ca5555ab5555
+        55555558e85555556e75555555555555555555555ca5555ab5555
+        5555558ee85555555655555555555555555555555ceeeeeeb5555
+        555558eeeeeeeeea5555555555555555555555555ca5555ab5555
+        555558eeeeeeeeea5555555555555555555555555ca5555ab5555
+        5555558ee85555555555555555555555555555555ca5555ab5555
+        55555558e85555555555555555555555555555555ca5555ab5555
+        55555555885555555555555555555555555555555ca5555ab5555
+        55555555555555555555555555555555555555555555555555555
+        55555555555555555555555555555555555555555555555555555
+        55555555555555555555555555555555555555555555555555555
+        55555555555555555555555555555555555555555555555555555
+    )", "`n", "`r")
+    w := StrLen(rows[1]), h := rows.Length
+    screen := DllCall("GetDC", "Ptr", 0, "Ptr")
+    dc := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
+    bmp := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", w, "Int", h, "Ptr")
+    old := DllCall("SelectObject", "Ptr", dc, "Ptr", bmp, "Ptr")
+    for y, row in rows
+        loop parse row
+            DllCall("SetPixelV", "Ptr", dc, "Int", A_Index - 1, "Int", y - 1, "UInt", Integer("0x" A_LoopField) * 0x111111)
+    DllCall("SelectObject", "Ptr", dc, "Ptr", old)
+    DllCall("DeleteDC", "Ptr", dc)
+    DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    return bmp
+}
+
+FillCropSize() {
+    if !AutoFill
+        return false
+    UsePhysicalPixels()
+    CoordMode "Pixel", "Screen"
+    WinGetPos &wx, &wy, &ww, , PhotoshopWindow()
+    try {
+        if !ImageSearch(&fx, &fy, wx, wy, wx + ww - 1, wy + 160, "*75 HBITMAP:*" OptionsBarPicture())
+            return false
+    } catch
+        return false
+    KeyWait "Ctrl"
+    KeyWait "Alt"
+
+    pt := Buffer(8, 0)
+    DllCall("GetCursorPos", "Ptr", pt)
+    BlockInput "MouseMove"
+    for field in [[-66, CropWidth], [114, CropHeight], [342, CropResolution]] {
+        if field[2] = ""
+            continue
+        MoveTo(fx + field[1], fy + 9)
+        Sleep DragDelay
+        Click
+        Sleep 60
+        Send "^a"
+        Sleep 30
+        SendText field[2]   ; not affected by a Chinese input method
+        Sleep 30
+        Send "{Tab}"        ; confirms the value (Enter could apply the crop)
+        Sleep 60
+    }
+    MoveTo(NumGet(pt, 0, "Int"), NumGet(pt, 4, "Int"))
+    BlockInput "MouseMoveOff"
+    return true
+}
+
+; A click without a drag does not move the corner.
+ClickCorner() {
+    pt := Buffer(8, 0)
+    DllCall("GetCursorPos", "Ptr", pt)
+    MoveTo(CornerX, CornerY)
+    Sleep DragDelay
+    Click
+    Sleep DragDelay * 2
+    MoveTo(NumGet(pt, 0, "Int"), NumGet(pt, 4, "Int"))
 }
 
 ; ---- Finding the corners ----
@@ -226,7 +359,7 @@ FindSquare(size, x1, y1, x2, y2, &cx, &cy) {
 FindCorners() {
     global HandleSize
     UsePhysicalPixels()
-    WinGetPos &wx, &wy, &ww, &wh, "A"
+    WinGetPos &wx, &wy, &ww, &wh, PhotoshopWindow()
     sizes := [11, 9, 13, 15, 17, 19, 21, 22, 23]   ; depends on display scaling
     if HandleSize
         sizes.InsertAt(1, HandleSize)
@@ -375,7 +508,7 @@ SelectCorner() {
     y := NumGet(pt, 4, "Int")
 
     ; A click in the menu or options bar (such as the tick) ends corner mode.
-    WinGetPos , &wy, , , "A"
+    WinGetPos , &wy, , , PhotoshopWindow()
     if y < wy + 58 * A_ScreenDPI / 96 {
         SetMode(false)
         return
